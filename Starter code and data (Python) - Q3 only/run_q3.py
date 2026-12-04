@@ -240,13 +240,13 @@ def main():
 
     with gp.Env(params={"OutputFlag": 0}) as env:
     # Validation: one scenario at theta = 1 must give the deterministic DP from Q2
-        for n, quantities, gap in ((1, (), 1e-8), (5, ("profile",), 1e-4)):
+        for n, quantities, gap in ((1, (), 1e-8), (10, ("profile",), 1e-4)):
             scenarios = draw_scenarios(n, seed=1, quantities=quantities)
             stochastic = Q3StochasticPricingModel(community, scenarios)
             with gp.Model("SDP_E", env=env) as model:
                 variables = stochastic.build(model)
                 model.Params.MIPGap = gap
-                model.Params.TimeLimit = 900
+                model.Params.TimeLimit = 3600
                 _optimize(model)
 
                 prices = _values(variables.prices, len(stochastic.hours))
