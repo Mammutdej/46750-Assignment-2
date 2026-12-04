@@ -17,6 +17,72 @@ submission in DTU Learn, or give the link to your group's repository on the fron
 every number and figure of the report with one command per experiment; the scenarios you generate and any
 data you add are part of the code deliverable and must be documented here.
 
+## 0. Reproducing the report (group code)
+
+Run every command from this folder after the setup of Section 1 (academic Gurobi licence needed for
+Questions 2 and 3). Every output is written to `results/`.
+
+| Report item | Command | Output in `results/` |
+|---|---|---|
+| Q1: reference model R, congestion check | `python run_q1_reference.py` | printed |
+| Q1: base case R, I, C (cost, peak, exceedance, hourly imports) | `python run_q1.py` | printed |
+| Q1: contract-terms sensitivity | `python run_q1_sensitivity.py` | `q1_sensitivity.csv/.png/.pdf` |
+| Q2: pricing problem DP (cap only) | `python run_q2.py` | printed |
+| Q2: indifferent member-hours | `python run_q2_indifference.py` | `q2_indifference.csv` |
+| Q2: budget balance and IR steps, discount and cap sweeps, Figure 2 | `python run_q2_variants.py all` | `q2_steps_*.csv`, `q2_sweep_*`, `q2_benchmarks.csv` |
+| Q3: generated scenarios (theta per member, draw indices, checks) | `python run_q3_scenarios.py` | `q3_scenarios_in_sample_seed1_N10.csv`, `q3_scenarios_out_of_sample_seed100_N100.csv` |
+| Q3: validation table, every model at N = 1, theta = 1 (cap only, budget balance, CVaR, tail bound, CC) | `python run_q3.py --validate` | printed; `q3_prices_N1.csv` (deterministic DP prices) |
+| Q3: deterministic baseline with budget balance and IR (3 stages of 300 s) | `python run_q3.py` | printed; `q3_prices_baseline_N1.csv` |
+| Q3: validation of every variant (N = 1, theta = 1) | `python run_q3_risk.py --study validate --requirements none` | printed (372.16 for all) |
+| Q3: SDP^E and SDP^CVaR at N = 5, beta sweep | `python run_q3_risk.py --study cvar --n 5 --requirements none --time-limit 900 --gap 0.001` | `q3_risk_cvar_N5_noreq.csv`, `q3_prices_*_N5_noreq.csv` |
+| Q3: SDP^CC at N = 5, epsilon sweep (joint and individual) | `python run_q3_risk.py --study cc --n 5 --requirements none --time-limit 900 --skip-e --eps 0 0.2 0.4` | `q3_risk_cc_N5_noreq_rerun.csv` |
+| Q3: SDP^E and SDP^CC at N = 10, epsilon sweep | `python run_q3_risk.py --study cc --n 10 --requirements none --time-limit 900 --gap 0.001` | `q3_risk_cc_N10_noreq.csv`, `q3_prices_*_N10_noreq.csv` |
+| Q3: central dispatch C per scenario (perfect-information lower bound) | `python run_q3_central_check.py --n 5` | `q3_central_check_N5.csv` |
+| Q3: out-of-sample evaluation of every saved price vector (incl. the deterministic N1) | `python run_q3_evaluation.py` | `q3_eval_<model>.csv` |
+| Q3: figure deterministic vs stochastic vs central dispatch | `python run_q3_plot.py` | `q3_oos_comparison.pdf/.png` |
+| Q3: model size as a function of N and the members | `python run_q3_size.py` | `q3_model_size.csv` |
+
+`q3_risk_cc_N5_noreq.csv` (with `q3_prices_CC_cap_eps0.60_N5_noreq.csv`) is the first N = 5 run, before the
+central-dispatch warm start existed; it stayed at the deterministic prices and is only quoted in the report
+as such. `q3_prices_N5.csv` is a stored SDP^E solution that `run_q3_risk.py` uses as a warm-start candidate,
+so keep it to reproduce the runs exactly.
+
+**Generated scenarios.** `run_q3_scenarios.py` writes the scenarios used in Question 3 to `results/`: one row per joint
+scenario with its id, probability, and for every member the index of the draw taken (`draw_<member>`), the profile
+exponent theta (`theta_<member>`) and the disutility scaling (`cL_scale_<member>`, 1 in the base study). The
+in-sample file holds the 10 scenarios of seed 1; N = 5 uses its first five rows. The out-of-sample file holds the
+100 scenarios of seed 100. The script also checks that every theta lies in [0.8, 1.2] and that every scenario's
+daily minimum equals its reference energy.
+
+**Agreed Q3 settings.** In-sample scenarios: seed 1, N = 5 and N = 10 (`draw_scenarios(n, seed=1)`;
+with aligned merging the first draws of every member are common to both sizes). Out-of-sample set: seed 100,
+100 joint scenarios, the same for every model. Profile uncertainty with the file's hyper-parameters
+(theta in [0.8, 1.2], mean 1, kappa 2, i.e. uniform); c_L not uncertain. Solver: `TimeLimit` 900 s,
+`MIPGap` 0.1 % (`--gap 0.001`; the epsilon rerun at N = 5 used the default 1 %) for every stochastic model (the N = 1 validation uses a 1e-8 gap). Price files are saved as
+`results/q3_prices_<model>.csv`, 24 values in DKK/kWh, and `run_q3_evaluation.py` picks up every such file.
+
+**Q3 model switches** (`Q3StochasticPricingModel` in `run_q3.py`; all off = SDP^E):
+`budget_balance` and `ir_outside` (requirements in expectation, IR softened by slacks weighted `ir_weight`);
+`risk_weight` beta and `alpha` (objective (1 - beta) E + beta CVaR_alpha of the community cost; alpha is
+the confidence level, the tail holds (1 - alpha) N scenarios, so alpha <= 0.8 at N = 5 and alpha <= 0.9 at
+N = 10 keep at least one full scenario in it; above that the CVaR is the worst in-sample cost);
+`cc_families` from {"cap", "budget", "ir"}, `epsilon`, `cc_mode` ("joint" or "individual", the latter
+for the cap only). In `run_q3_risk.py` the requirements in expectation are on by default
+(`--requirements expected`); all reported runs use `--requirements none` (cap only), because with IR the
+model does not close its gap even at N = 1. Every model is warm started: candidate price vectors
+(the stored `q3_prices_N5.csv` and `q3_prices_N1.csv`, the duals of the central dispatch C in each
+in-sample scenario and their mean, and the last two variants solved) are fixed one at a time, and the
+best feasible one is passed to Gurobi as a complete MIP start (at most 40 % of the time limit).
+Note on alpha: in the code `alpha` is the CVaR confidence level, so `alpha=0.8` is the tail share
+alpha = 0.2 of the report, and `alpha=0.0` (used in the validation) is the report's alpha = 1. The same
+convention applies to the tail bound of Variation 2 (`tail_bound`, SDP^tail). The names in the files follow
+the report: `E`, `CVaR_a<alpha>_b<beta>`, `CC_cap_eps<epsilon>` (joint), `CCi_cap_eps<epsilon>` (individual
+per hour), `CC_budget_eps<epsilon>`, each with suffix `_N<N>`.
+
+**Quick check without the academic licence.** `python run_q3_risk.py --study all --n 2 --community small --oos 20`
+runs every variant on a two-member test community (C1 and C4_PV, cap recomputed as 2.0 x its own E^R / 24)
+that fits the size-limited licence. It is a test of the code paths only; no report number comes from it.
+
 ## 1. Setup
 
 ### 1.1 Python environment
@@ -58,7 +124,15 @@ python main.py --demo           # ... plus the scenario-generation demonstration
 ## 2. Repository structure
 
 ```
-main.py                        Entry point: load a community -> summarize (extend with one function per experiment)
+main.py                        Entry point: load a community -> summarize
+run_q1*.py                     Question 1: models R, I, C (one class with switches), reference check, sensitivity
+run_q2*.py                     Question 2: pricing problem DP, indifference check, variants DP^x and sweeps
+run_q3.py                      Question 3: stochastic pricing models SDP^x (one class with switches), validation, baseline
+run_q3_risk.py                 Question 3: CVaR and chance-constrained studies with warm start and out-of-sample evaluation
+run_q3_evaluation.py           Question 3: out-of-sample evaluation of every saved price vector
+run_q3_central_check.py        Question 3: central dispatch C per scenario (perfect-information lower bound)
+run_q3_scenarios.py            Question 3: writes the generated scenarios to results/
+run_q3_size.py, run_q3_plot.py Question 3: model sizes; figure of the out-of-sample comparison
 src/
   data_loader.py               load_community("base", day="d1") -> CommunityData:
                                  .members     one Assignment 1 InputData per member (same attribute names as in Assignment 1)
@@ -73,8 +147,8 @@ data/
   preference_uncertainty_params.json   Question 3: uncertainty about the members' preference parameters
   community_base_case.png/.svg, setup_R.png/.svg, setup_I.png/.svg   Figures 1-3 of the assignment (reference, individual contracts, community contract; schematic)
   fig_q3_scenarios.png/.svg    Figure 4 of the assignment (how the scenarios of Question 3 are generated)
-results/                       Written by your code (git-ignored)
-requirements.txt, environment.yaml, .gitignore
+results/                       Outputs of the group's code (committed: every number and figure of the report)
+requirements.txt, environment.yaml
 ```
 
 No model code is shipped. Your Assignment 1 code base - the `FlexibleConsumerModel` built on `InputData`,
