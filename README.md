@@ -29,6 +29,8 @@ Questions 2 and 3). Every output is written to `results/`.
 | Q1: contract-terms sensitivity | `python run_q1_sensitivity.py` | `q1_sensitivity.csv/.png/.pdf` |
 | Q2: pricing problem DP (cap only) | `python run_q2.py` | printed |
 | Q2: indifferent member-hours | `python run_q2_indifference.py` | `q2_indifference.csv` |
+| Q2: budget balance and IR steps, discount and cap sweeps, Figure 2 | `python run_q2_variants.py all` | `q2_steps_*.csv`, `q2_sweep_*`, `q2_benchmarks.csv` |
+| Q3: generated scenarios (theta per member, draw indices, checks) | `python run_q3_scenarios.py` | `q3_scenarios_in_sample_seed1_N10.csv`, `q3_scenarios_out_of_sample_seed100_N100.csv` |
 | Q3: validation table, every model at N = 1, theta = 1 (cap only, budget balance, CVaR, tail bound, CC) | `python run_q3.py --validate` | printed; `q3_prices_N1.csv` (deterministic DP prices) |
 | Q3: deterministic baseline with budget balance and IR (3 stages of 300 s) | `python run_q3.py` | printed; `q3_prices_baseline_N1.csv` |
 | Q3: validation of every variant (N = 1, theta = 1) | `python run_q3_risk.py --study validate --requirements none` | printed (372.16 for all) |
@@ -44,6 +46,13 @@ Questions 2 and 3). Every output is written to `results/`.
 central-dispatch warm start existed; it stayed at the deterministic prices and is only quoted in the report
 as such. `q3_prices_N5.csv` is a stored SDP^E solution that `run_q3_risk.py` uses as a warm-start candidate,
 so keep it to reproduce the runs exactly.
+
+**Generated scenarios.** `run_q3_scenarios.py` writes the scenarios used in Question 3 to `results/`: one row per joint
+scenario with its id, probability, and for every member the index of the draw taken (`draw_<member>`), the profile
+exponent theta (`theta_<member>`) and the disutility scaling (`cL_scale_<member>`, 1 in the base study). The
+in-sample file holds the 10 scenarios of seed 1; N = 5 uses its first five rows. The out-of-sample file holds the
+100 scenarios of seed 100. The script also checks that every theta lies in [0.8, 1.2] and that every scenario's
+daily minimum equals its reference energy.
 
 **Agreed Q3 settings.** In-sample scenarios: seed 1, N = 5 and N = 10 (`draw_scenarios(n, seed=1)`;
 with aligned merging the first draws of every member are common to both sizes). Out-of-sample set: seed 100,
@@ -115,7 +124,15 @@ python main.py --demo           # ... plus the scenario-generation demonstration
 ## 2. Repository structure
 
 ```
-main.py                        Entry point: load a community -> summarize (extend with one function per experiment)
+main.py                        Entry point: load a community -> summarize
+run_q1*.py                     Question 1: models R, I, C (one class with switches), reference check, sensitivity
+run_q2*.py                     Question 2: pricing problem DP, indifference check, variants DP^x and sweeps
+run_q3.py                      Question 3: stochastic pricing models SDP^x (one class with switches), validation, baseline
+run_q3_risk.py                 Question 3: CVaR and chance-constrained studies with warm start and out-of-sample evaluation
+run_q3_evaluation.py           Question 3: out-of-sample evaluation of every saved price vector
+run_q3_central_check.py        Question 3: central dispatch C per scenario (perfect-information lower bound)
+run_q3_scenarios.py            Question 3: writes the generated scenarios to results/
+run_q3_size.py, run_q3_plot.py Question 3: model sizes; figure of the out-of-sample comparison
 src/
   data_loader.py               load_community("base", day="d1") -> CommunityData:
                                  .members     one Assignment 1 InputData per member (same attribute names as in Assignment 1)
@@ -130,8 +147,8 @@ data/
   preference_uncertainty_params.json   Question 3: uncertainty about the members' preference parameters
   community_base_case.png/.svg, setup_R.png/.svg, setup_I.png/.svg   Figures 1-3 of the assignment (reference, individual contracts, community contract; schematic)
   fig_q3_scenarios.png/.svg    Figure 4 of the assignment (how the scenarios of Question 3 are generated)
-results/                       Written by your code (git-ignored)
-requirements.txt, environment.yaml, .gitignore
+results/                       Outputs of the group's code (committed: every number and figure of the report)
+requirements.txt, environment.yaml
 ```
 
 No model code is shipped. Your Assignment 1 code base - the `FlexibleConsumerModel` built on `InputData`,
