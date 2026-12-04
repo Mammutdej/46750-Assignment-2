@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import gurobipy as gp
 import numpy as np
 from gurobipy import GRB
+from pathlib import Path
 
 from run_q1 import Q1Model, Q1Result, _add_meter, _meter_flows, _optimize, _values
 from src.data_loader import CommunityData, load_community
@@ -71,7 +72,7 @@ class StochasticPricingVariables:
 
 class Q3StochasticPricingModel:
     def __init__(self, community: CommunityData, scenarios: list, budget_balance=False,
-                 ir_outside=None, ir_weight=1e3, risk_weight=0.0, alpha=0.1):
+                 ir_outside=None, ir_weight=1e3, risk_weight=0.0, alpha=0.1, tail_bound=None):
         self.community = community
         self.scenarios = scenarios
         self.probabilities = [sc["probability"] for sc in scenarios]
@@ -83,6 +84,7 @@ class Q3StochasticPricingModel:
         self.ir_weight = ir_weight
         self.risk_weight = risk_weight
         self.alpha = alpha
+        self.tail_bound = tail_bound
 
     def _add_scenario(self, model: gp.Model, prices, community: CommunityData) -> ScenarioVariables:
         contract = community.contract
@@ -197,6 +199,21 @@ class Q3StochasticPricingModel:
                 name="budget_balance_expected",
             )
 
+        if self.tail_bound is not None:                       # Variation 2: CVaR of the penalty <= bound
+            contract = self.community.contract
+            cap = np.broadcast_to(contract.capacity_limit_kW, (len(self.hours),))
+            zeta_phi = model.addVar(lb=-GRB.INFINITY, name="tail_var")
+            tail_excess = model.addVars(len(scenarios), lb=0.0, name="tail_excess")
+            for k, s in enumerate(scenarios):
+                over = model.addVars(self.hours, lb=0.0, name=f"tail_over_s{k}")
+                model.addConstrs((over[t] >= s.imports[t] - cap[t] for t in self.hours))
+                penalty = contract.penalty_DKK_per_kWh * over.sum()
+                model.addConstr(tail_excess[k] >= penalty - zeta_phi, name=f"tail_s{k}")
+            model.addConstr(zeta_phi + gp.quicksum(p * tail_excess[k] for k, p in enumerate(probabilities))
+                            / self.alpha <= self.tail_bound, name="tail_bound")
+
+
+
         slacks = {}
         if self.ir_outside is not None:
             for member in self.community.members:
@@ -237,30 +254,73 @@ class Q3StochasticPricingModel:
 
 def main():
     community = load_community("base", day="d1")
-
     with gp.Env(params={"OutputFlag": 0}) as env:
-    # Validation: one scenario at theta = 1 must give the deterministic DP from Q2
-        for n, quantities, gap in ((1, (), 1e-8), (10, ("profile",), 1e-4)):
-            scenarios = draw_scenarios(n, seed=1, quantities=quantities)
-            stochastic = Q3StochasticPricingModel(community, scenarios)
-            with gp.Model("SDP_E", env=env) as model:
+        scenarios = draw_scenarios(1, seed=1, quantities=())
+
+        # 1) CVaR: with one scenario, beta must not change the cost (cap only)
+        for beta in (0.0, 0.5):
+            stochastic = Q3StochasticPricingModel(community, scenarios, risk_weight=beta, alpha=1.0)
+            with gp.Model("SDP_CVaR", env=env) as model:
                 variables = stochastic.build(model)
-                model.Params.MIPGap = gap
-                model.Params.TimeLimit = 3600
+                model.Params.MIPGap = 1e-8
                 _optimize(model)
+                cost = sum(p * c.getValue() for p, c in zip(stochastic.probabilities, variables.costs))
+                print(f"CVaR beta {beta}: objective {model.ObjVal:.4f}, cost {cost:.4f}, time {model.Runtime:.0f} s")
 
-                prices = _values(variables.prices, len(stochastic.hours))
-                print(f"\nN = {n}: expected cost {model.ObjVal:.4f} DKK/day, "
-                      f"gap {model.MIPGap:.2e}, time {model.Runtime:.1f} s, "
-                      f"binaries {model.NumBinVars}, variables {model.NumVars}")
-                for k in range(n):
-                    result = stochastic.result(variables, k)
-                    print(f"  scenario {k}: cost {result.summary()['Total cost [DKK]']:.2f}, "
-                          f"peak import {result.feeder_import_kW.max():.2f} kW, "
-                          f"exceedance {result.feeder_exceedance_kW.sum():.2f} kWh")
-                print("  prices:", np.round(prices, 3))
-                np.savetxt(f"results/q3_prices_N{n}.csv", prices, delimiter=",")
+        # 2) budget balance + IR: weighted start, then slack first, cost second
+        outside = outside_options(community, scenarios, env)
+        stochastic = Q3StochasticPricingModel(community, scenarios, budget_balance=True, ir_outside=outside)
+        with gp.Model("SDP_E", env=env) as model:
+            variables = stochastic.build(model)
+            total_slack = gp.quicksum(variables.ir_slacks.values())
+            cost = gp.quicksum(p * c for p, c in zip(stochastic.probabilities, variables.costs))
+            model.Params.MIPGap = 1e-4
+            model.Params.TimeLimit = 300
 
+            _optimize(model)                                   # stage 0: weighted objective (gamma = 1000)
+            if model.SolCount == 0:
+                return
+            print(f"stage 0: slack {total_slack.getValue():.3f}, cost {cost.getValue():.4f}, time {model.Runtime:.0f} s")
 
+            for v in model.getVars():                          # start stage 1 from stage 0
+                v.Start = v.X
+            model.setObjective(total_slack, gp.GRB.MINIMIZE)   # stage 1: slack only
+            _optimize(model)
+            best = total_slack.getValue()
+            print(f"stage 1: slack {best:.3f}, bound {model.ObjBound:.3f}, time {model.Runtime:.0f} s")
+
+            for v in model.getVars():                          # start stage 2 from stage 1
+                v.Start = v.X
+            model.addConstr(total_slack <= best + 1e-6)
+            model.setObjective(cost, gp.GRB.MINIMIZE)          # stage 2: cost, slack fixed
+            _optimize(model)
+            print(f"stage 2: cost {cost.getValue():.4f}, bound {model.ObjBound:.4f}, gap {model.MIPGap:.2e}, time {model.Runtime:.0f} s")
+            print("  blocking members:", {k: round(v.X, 3) for k, v in variables.ir_slacks.items() if v.X > 1e-6})
+
+            prices = _values(variables.prices, len(stochastic.hours))
+            print("  prices:", np.round(prices, 3))
+            Path("results").mkdir(exist_ok=True)
+            np.savetxt("results/q3_prices_baseline_N1.csv", prices, delimiter=",")
+            
+def validate():
+    """Base case (N = 1, theta = 1): every model must reduce to a known result."""
+    community = load_community("base", day="d1")
+    with gp.Env(params={"OutputFlag": 0}) as env:
+        scenarios = draw_scenarios(1, seed=1, quantities=())
+        cases = {
+            "cap only":       {},
+            "budget balance": {"budget_balance": True},
+            "CVaR beta=0.5":  {"risk_weight": 0.5, "alpha": 1.0},
+            "tail bound inf": {"tail_bound": 1e9, "alpha": 1.0},
+        }
+        for label, options in cases.items():
+            stochastic = Q3StochasticPricingModel(community, scenarios, **options)
+            with gp.Model("validation", env=env) as model:
+                stochastic.build(model)
+                model.Params.MIPGap = 1e-8
+                _optimize(model)
+                print(f"{label:15s} cost {model.ObjVal:.4f}, variables {model.NumVars}, time {model.Runtime:.0f} s")
+
+                
 if __name__ == "__main__":
     main()
