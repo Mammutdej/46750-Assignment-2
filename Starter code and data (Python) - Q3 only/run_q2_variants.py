@@ -326,32 +326,53 @@ def sweep(parameter, values, soft_limit=TIME_LIMIT_S):
 
 
 def plots():
+    """Figures for the report. Left: members worse off than R under DP^cap and DP^BB.
+    Right: IR compensation found, proven lower bound, and the aggregate bound
+    max(0, J^C - J^R) that no internal settlement can beat."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    for parameter, label in (("beta", r"discount $\beta^{DSO}$"),
-                             ("cap_factor", "cap factor $f$")):
+    base_cap_kw = 9.39
+    bench_path = RESULTS / "q2_benchmarks.csv"
+    with bench_path.open(encoding="utf-8") as f:
+        j_r = sum(float(r["cost_R_DKK"]) for r in csv.DictReader(f))
+
+    labels = {"DP^cap": r"$\mathcal{DP}^{cap}$", "DP^BB": r"$\mathcal{DP}^{BB}$"}
+    for parameter, xlabel, to_x in (
+            ("beta", r"tariff discount $\beta^{DSO}$", lambda v: v),
+            ("cap_factor", "feeder cap [kW]", lambda v: v * base_cap_kw / BASE_CAP_FACTOR)):
         path = RESULTS / f"q2_sweep_{parameter}_summary.csv"
         if not path.exists():
             print(f"Skipping {path}: run the sweep first")
             continue
         with path.open(encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
+
+        def sel(name):
+            return [r for r in rows if r["variant"] == name and r.get("welfare_cost_DKK")]
+
         fig, axes = plt.subplots(1, 2, figsize=(10, 3.6))
-        for name in [v.name for v in VARIANTS.values()]:
-            sel = [r for r in rows if r["variant"] == name and r.get("welfare_loss_vs_C_DKK")]
-            if not sel:
-                continue
-            x = [float(r[parameter]) for r in sel]
-            axes[0].plot(x, [float(r["welfare_loss_vs_C_DKK"]) for r in sel], "o-", label=name)
-            if name.endswith("soft"):
-                axes[1].plot(x, [float(r["compensation_DKK"]) for r in sel], "o-",
-                             label="compensation (found)")
-                axes[1].plot(x, [float(r.get("compensation_lower_bound_DKK") or 0) for r in sel],
-                             "s--", label="proven lower bound")
-        axes[0].set(xlabel=label, ylabel="welfare loss vs C [DKK/day]")
-        axes[1].set(xlabel=label, ylabel="IR compensation [DKK/day]")
+        for name, marker in (("DP^cap", "o-"), ("DP^BB", "s-")):
+            pts = sel(name)
+            axes[0].plot([to_x(float(r[parameter])) for r in pts],
+                         [int(r["worse_than_R"]) for r in pts], marker, label=labels[name])
+        axes[0].set(xlabel=xlabel, ylabel=r"members worse off than $\mathcal{R}$")
+
+        soft = sel("DP^BB+IR,soft")
+        cap_rows = {r[parameter]: r for r in sel("DP^cap")}
+        x = [to_x(float(r[parameter])) for r in soft]
+        axes[1].plot(x, [float(r["compensation_DKK"]) for r in soft], "o-",
+                     label="compensation found")
+        axes[1].plot(x, [float(r.get("compensation_lower_bound_DKK") or 0) for r in soft], "s--",
+                     label="proven lower bound")
+        agg = []
+        for r in soft:
+            c = cap_rows[r[parameter]]
+            j_c = float(c["welfare_cost_DKK"]) - float(c["welfare_loss_vs_C_DKK"])
+            agg.append(max(0.0, j_c - j_r))
+        axes[1].plot(x, agg, "k:", label=r"$\max(0,\ J^{\mathcal{C}} - J^{\mathcal{R}})$")
+        axes[1].set(xlabel=xlabel, ylabel=r"IR compensation $\sum_i \sigma_i$ [DKK/day]")
         for ax in axes:
             ax.grid(alpha=0.3)
             ax.legend(fontsize=8)
