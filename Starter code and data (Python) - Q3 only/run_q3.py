@@ -71,7 +71,7 @@ class StochasticPricingVariables:
 
 class Q3StochasticPricingModel:
     def __init__(self, community: CommunityData, scenarios: list, budget_balance=False,
-                 ir_outside=None, ir_weight=1e3, risk_weight=0.0, alpha=0.9):
+                 ir_outside=None, ir_weight=1e3, risk_weight=0.0, alpha=0.1):
         self.community = community
         self.scenarios = scenarios
         self.probabilities = [sc["probability"] for sc in scenarios]
@@ -185,7 +185,7 @@ class Q3StochasticPricingModel:
             eta = model.addVar(lb=-GRB.INFINITY, name="cvar_eta")
             excess = model.addVars(len(scenarios), lb=0.0, name="cvar_excess")
             model.addConstrs((excess[k] >= costs[k] - eta for k in range(len(scenarios))), name="cvar")
-            cvar = eta + gp.quicksum(p * excess[k] for k, p in enumerate(probabilities)) / (1 - self.alpha)
+            cvar = eta + gp.quicksum(p * excess[k] for k, p in enumerate(probabilities)) / (self.alpha)
             objective = (1 - self.risk_weight) * objective + self.risk_weight * cvar
 
         if self.budget_balance:
